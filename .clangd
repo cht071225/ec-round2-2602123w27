@@ -1,0 +1,4 @@
+CompileFlags:
+  CompilationDatabase: build/Debug
+  Add:
+    - -std=c17

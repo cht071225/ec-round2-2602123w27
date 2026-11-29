@@ -1,0 +1,54 @@
+# ===== 构建产物（任务书 2.4 禁止提交）=====
+build/
+cmake-build-*/
+out/
+*.o
+*.obj
+*.d
+*.elf
+*.hex
+*.bin
+*.map
+*.su
+*.lst
+*.axf
+*.crf
+*.dep
+*.lnp
+*.htm
+
+# ===== 二进制库（任务书 2.4 禁止提交）=====
+*.a
+*.lib
+*.dll
+*.so
+
+# ===== Keil / IAR 工程（任务书 2.4 禁止出现）=====
+*.uvprojx
+*.uvoptx
+*.uvguix.*
+*.ewp
+*.eww
+*.ewd
+*.ewt
+JLinkLog.txt
+Objects/
+Listings/
+
+# ===== CubeMX / 编辑器缓存 =====
+.mxproject
+.vscode/ipch/
+.vscode/*.log
+.cache/
+compile_commands.json
+
+# ===== 系统文件 =====
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== 临时与日志 =====
+*.tmp
+*.bak
+*.orig
+*.log

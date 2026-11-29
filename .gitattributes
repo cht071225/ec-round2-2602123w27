@@ -1,0 +1,32 @@
+# 统一换行符，避免 Windows/Linux 协作时整文件 diff
+* text=auto eol=lf
+
+# 源码与脚本强制 LF
+*.c      text eol=lf
+*.h      text eol=lf
+*.cpp    text eol=lf
+*.hpp    text eol=lf
+*.s      text eol=lf
+*.ld     text eol=lf
+*.cmake  text eol=lf
+*.json   text eol=lf
+*.yml    text eol=lf
+*.yaml   text eol=lf
+*.sh     text eol=lf
+*.py     text eol=lf
+
+# C 源码按文本处理（不要当二进制）
+*.c      diff=cpp
+*.h      diff=cpp
+
+# 二进制文件不做换行转换
+*.png    binary
+*.jpg    binary
+*.pdf    binary
+*.zip    binary
+*.a      binary
+*.lib    binary
+
+# 文档
+*.md     text eol=lf
+*.txt    text eol=lf
