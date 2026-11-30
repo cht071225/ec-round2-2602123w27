@@ -23,6 +23,9 @@
 | 2026-11-29 | `.clangd` | 配置 compile_commands 索引路径 | 是 | 生成 compile_commands.json 后 clangd 能跳转定义 | 待填 |
 | 2026-11-29 | `AI.MD` | 生成本文件骨架 | 是 | 对照附件三必备栏目自查 | 待填 |
 | 2026-11-29 | `docs/合规性自查表.md` | 对照任务书逐条审查现有工程 | 是 | 人工复核每一条结论对应的文件证据 | 待填 |
+| 2026-11-30 | `ec-round2.ioc` | 手写 CubeMX 配置（RCC 72MHz / USART1 / GPIO） | 是 | CubeMX CLI `config load` + `project generate` 生成成功，`MX_USART1_UART_Init` 等函数存在 | 待填 |
+| 2026-11-30 | `CMakeLists.txt` | C 标准 11 → 17，追加 `-Wall -Wextra` | 是 | `compile_commands.json` 中确认 `-std=gnu17 -Wall -Wextra`；重新编译通过 | 待填 |
+| 2026-11-30 | 构建与烧录流程 | 用 openocd + ST-Link V2 烧录 `.elf` | 是 | openocd 输出 `Verified OK`；SWD 读回 PC=0x08001158，确认固件运行 | 待填 |
 
 ## 3 未采用的部分
 
