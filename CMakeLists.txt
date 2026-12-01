@@ -55,6 +55,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     application/src/selfcheck.c
     application/src/servo_map.c
     application/src/joint_cfg.c
+    application/src/motion.c
 )
 
 # Add include paths

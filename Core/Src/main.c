@@ -32,6 +32,7 @@
 #include "bsp_uart.h"
 #include "bsp_usb_cdc.h"
 #include "joint_cfg.h"
+#include "motion.h"
 #include "selfcheck.h"
 #include "servo_map.h"
 /* USER CODE END Includes */
@@ -83,9 +84,14 @@ static uint32_t s_led_last_tick     = 0U;
 #define APP_USB_REPORT_PERIOD_MS 2000U
 static uint32_t s_usb_report_last_tick = 0U;
 
-/* T1 演示：每次按键让底座关节走一个 45° 台阶，方便随时观察舵机动作 */
-#define APP_TEST_STEP_DEG10  450      /* 每按一次走 45.0° */
-static int16_t s_base_deg10 = 900;    /* 底座当前指令角，0.1°，上电在中位 */
+/* T3 演示：每次按键让底座依次走到几个预设角，其中包含越限值，
+ * 用来验证"越限钳位 + 状态位"。 */
+static const int16_t s_test_poses[] = { 900, 0, 1800, 2000, -300 };
+#define TEST_POSE_NUM (sizeof(s_test_poses) / sizeof(s_test_poses[0]))
+static uint32_t s_pose_index = 0U;
+
+/* 1ms 节拍计时，用于驱动运动层 */
+static uint32_t s_motion_tick = 0U;
 
 /* 同时输出到 USART1 和 USB CDC，方便调试 */
 static void log_line(const char *text)
@@ -138,11 +144,9 @@ int main(void)
   /* 舵机 PWM：启动四路并把脉宽置为中位，避免上电乱抖 */
   bsp_pwm_init();
 
-  /* 按配置表把四个关节都摆到 90°（中位），作为初始姿态 */
-  for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
-    servo_map_result_t r = servo_map_deg10_to_us(&g_joint_cfg[j], 900);
-    bsp_pwm_set_us(j, r.us);
-  }
+  /* 运动层初始化：四轴归到行程起点，并立即启动上电回零（T3 要求） */
+  motion_init();
+  s_motion_tick = HAL_GetTick();
 
   /* 开机自检：打印工程名 / 系统时钟 / 复位原因（T0 要求） */
   selfcheck_run();
@@ -156,30 +160,37 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    /* 1ms 节拍：驱动运动层推进。用 while 补齐，避免某次循环变慢导致丢步 */
+    uint32_t now_ms = HAL_GetTick();
+    while (s_motion_tick != now_ms) {
+      s_motion_tick++;
+      motion_tick_1ms();
+    }
+
     /* 按键消抖：每次循环都采样一次，内部按时间窗口去抖 */
     bsp_key_poll();
 
-    /* 按下事件：翻转 LED（T0 要求），同时让底座关节走一个 45° 台阶（T1 演示） */
+    /* 按下事件：翻转 LED（T0），并让底座依次走到预设角（T3 越限验证） */
     if (bsp_key_pressed_event()) {
       s_led_blink_enabled = !s_led_blink_enabled;
       if (!s_led_blink_enabled) {
         bsp_led_on();   /* 停止闪烁时保持点亮，肉眼可直接看到状态变化 */
       }
 
-      /* 角度累加，超过 180° 回到 0°，循环测试 */
-      s_base_deg10 = (int16_t)(s_base_deg10 + APP_TEST_STEP_DEG10);
-      if (s_base_deg10 > 1800) {
-        s_base_deg10 = 0;
-      }
+      int16_t want = s_test_poses[s_pose_index];
+      s_pose_index = (s_pose_index + 1U) % TEST_POSE_NUM;
 
-      servo_map_result_t rm = servo_map_deg10_to_us(&g_joint_cfg[JOINT_BASE], s_base_deg10);
-      bsp_pwm_set_us(JOINT_BASE, rm.us);
+      /* 目标角先进运动层：越界会被钳位，并返回 true */
+      bool clamped = motion_set_target_deg10(JOINT_BASE, want);
 
-      char line[96];
+      char line[128];
       (void)snprintf(line, sizeof(line),
-                     "KEY: blink=%s base=%d.%ddeg pulse=%uus\r\n",
-                     s_led_blink_enabled ? "ON" : "OFF",
-                     s_base_deg10 / 10, s_base_deg10 % 10, rm.us);
+                     "KEY: want=%d.%ddeg -> target=%d.%ddeg%s status=0x%02X\r\n",
+                     want / 10, want % 10,
+                     motion_get_target_deg10(JOINT_BASE) / 10,
+                     motion_get_target_deg10(JOINT_BASE) % 10,
+                     clamped ? " [CLAMPED]" : "",
+                     motion_get_status());
       log_line(line);
     }
 
