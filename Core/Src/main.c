@@ -21,7 +21,11 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "app_config.h"
+#include "bsp_key.h"
+#include "bsp_led.h"
+#include "bsp_uart.h"
+#include "selfcheck.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -63,6 +67,10 @@ static void MX_TIM3_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+/* LED 是否处于 1Hz 闪烁状态（按键可切换） */
+static bool     s_led_blink_enabled = true;
+static uint32_t s_led_last_tick     = 0U;
+
 /* USER CODE END 0 */
 
 /**
@@ -99,6 +107,13 @@ int main(void)
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
 
+  /* 板级初始化：LED 默认熄灭，按键补上内部上拉并记录初始状态 */
+  bsp_led_init();
+  bsp_key_init();
+
+  /* 开机自检：打印工程名 / 系统时钟 / 复位原因（T0 要求） */
+  selfcheck_run();
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -108,6 +123,26 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    /* 按键消抖：每次循环都采样一次，内部按时间窗口去抖 */
+    bsp_key_poll();
+
+    /* 按下事件：切换 LED 的闪烁开关（翻转 LED 状态） */
+    if (bsp_key_pressed_event()) {
+      s_led_blink_enabled = !s_led_blink_enabled;
+      if (!s_led_blink_enabled) {
+        bsp_led_on();   /* 停止闪烁时保持点亮，肉眼可直接看到状态变化 */
+      }
+      bsp_uart_printf("KEY: blink %s\r\n", s_led_blink_enabled ? "ON" : "OFF");
+    }
+
+    /* 1Hz 心跳：每 500ms 翻转一次，一个完整周期 1s */
+    if (s_led_blink_enabled) {
+      uint32_t now = HAL_GetTick();
+      if ((now - s_led_last_tick) >= APP_LED_HALF_PERIOD_MS) {
+        s_led_last_tick = now;
+        bsp_led_toggle();
+      }
+    }
   }
   /* USER CODE END 3 */
 }
@@ -124,11 +159,12 @@ void SystemClock_Config(void)
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+  RCC_OscInitStruct.HSEState = RCC_HSE_ON;
+  RCC_OscInitStruct.HSEPredivValue = RCC_HSE_PREDIV_DIV1;
   RCC_OscInitStruct.HSIState = RCC_HSI_ON;
-  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
-  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI_DIV2;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
   RCC_OscInitStruct.PLL.PLLMUL = RCC_PLL_MUL9;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
@@ -144,7 +180,7 @@ void SystemClock_Config(void)
   RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
   RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
 
-  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_1) != HAL_OK)
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
   {
     Error_Handler();
   }
@@ -293,6 +329,7 @@ static void MX_GPIO_Init(void)
 
   /* GPIO Ports Clock Enable */
   __HAL_RCC_GPIOC_CLK_ENABLE();
+  __HAL_RCC_GPIOD_CLK_ENABLE();
   __HAL_RCC_GPIOA_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
