@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "usb_device.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -25,6 +26,7 @@
 #include "bsp_key.h"
 #include "bsp_led.h"
 #include "bsp_uart.h"
+#include "bsp_usb_cdc.h"
 #include "selfcheck.h"
 /* USER CODE END Includes */
 
@@ -71,6 +73,10 @@ static void MX_TIM3_Init(void);
 static bool     s_led_blink_enabled = true;
 static uint32_t s_led_last_tick     = 0U;
 
+/* USB 自检信息重发周期：主机没打开串口时数据发不出去，定期重发保证能收到 */
+#define APP_USB_REPORT_PERIOD_MS 2000U
+static uint32_t s_usb_report_last_tick = 0U;
+
 /* USER CODE END 0 */
 
 /**
@@ -105,6 +111,7 @@ int main(void)
   MX_USART1_UART_Init();
   MX_I2C1_Init();
   MX_TIM3_Init();
+  MX_USB_DEVICE_Init();
   /* USER CODE BEGIN 2 */
 
   /* 板级初始化：LED 默认熄灭，按键补上内部上拉并记录初始状态 */
@@ -143,6 +150,15 @@ int main(void)
         bsp_led_toggle();
       }
     }
+
+    /* USB 自检信息：主机打开串口前发不出去，每 2s 重发一次 */
+    if ((HAL_GetTick() - s_usb_report_last_tick) >= APP_USB_REPORT_PERIOD_MS) {
+      char buf[256];
+      int  n = selfcheck_format(buf, sizeof(buf));
+      if ((n > 0) && bsp_usb_cdc_send((const uint8_t *)buf, (uint16_t)n)) {
+        s_usb_report_last_tick = HAL_GetTick();
+      }
+    }
   }
   /* USER CODE END 3 */
 }
@@ -155,6 +171,7 @@ void SystemClock_Config(void)
 {
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
   RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+  RCC_PeriphCLKInitTypeDef PeriphClkInit = {0};
 
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
@@ -181,6 +198,12 @@ void SystemClock_Config(void)
   RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
 
   if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_USB;
+  PeriphClkInit.UsbClockSelection = RCC_USBCLKSOURCE_PLL_DIV1_5;
+  if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)
   {
     Error_Handler();
   }

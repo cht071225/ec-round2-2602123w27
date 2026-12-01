@@ -49,6 +49,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     bsp/src/bsp_led.c
     bsp/src/bsp_key.c
     bsp/src/bsp_uart.c
+    bsp/src/bsp_usb_cdc.c
     # 应用层
     application/src/selfcheck.c
 )
