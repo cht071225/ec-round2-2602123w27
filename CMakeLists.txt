@@ -56,6 +56,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     application/src/servo_map.c
     application/src/joint_cfg.c
     application/src/motion.c
+    application/src/interp.c
 )
 
 # Add include paths
@@ -81,6 +82,7 @@ target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE
 # Add linked libraries
 target_link_libraries(${CMAKE_PROJECT_NAME}
     stm32cubemx
+    m          # 插补用到 sqrtf 等数学函数
 
     # Add user defined libraries
 )

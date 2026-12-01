@@ -140,3 +140,26 @@ bool motion_take_clamp_flag(uint8_t joint)
     s_clamp[joint] = false;   /* 读一次就清，避免重复上报 */
     return flag;
 }
+
+void motion_set_position_deg10(uint8_t joint, int16_t deg10)
+{
+    if (joint >= JOINT_NUM) {
+        return;
+    }
+
+    const servo_axis_cfg_t *m = &g_joint_cfg[joint].map;
+    int16_t clamped = deg10;
+
+    /* 插补层算出来的位置同样要过软限位（防止参数异常导致越界） */
+    if (clamped < m->deg10_min) {
+        clamped = m->deg10_min;
+        s_clamp[joint] = true;
+    } else if (clamped > m->deg10_max) {
+        clamped = m->deg10_max;
+        s_clamp[joint] = true;
+    }
+
+    s_cur[joint] = clamped;
+    s_tgt[joint] = clamped;
+    apply_joint(joint, clamped);
+}

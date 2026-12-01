@@ -31,6 +31,7 @@
 #include "bsp_pwm.h"
 #include "bsp_uart.h"
 #include "bsp_usb_cdc.h"
+#include "interp.h"
 #include "joint_cfg.h"
 #include "motion.h"
 #include "selfcheck.h"
@@ -84,14 +85,25 @@ static uint32_t s_led_last_tick     = 0U;
 #define APP_USB_REPORT_PERIOD_MS 2000U
 static uint32_t s_usb_report_last_tick = 0U;
 
-/* T3 演示：每次按键让底座依次走到几个预设角，其中包含越限值，
- * 用来验证"越限钳位 + 状态位"。 */
-static const int16_t s_test_poses[] = { 900, 0, 1800, 2000, -300 };
+/* T2 演示：每次按键让四轴一起走到下一个预设姿态（含越限姿态） */
+static const int16_t s_test_poses[][JOINT_NUM] = {
+  {  900,   900,   900,   900 },   /* 全中位 */
+  {    0,     0,     0,     0 },   /* 全部最小 */
+  { 1800,  1800,  1800,  1800 },   /* 全部最大 */
+  { 1200,   600,  1500,   300 },   /* 混合，验证比例插补 */
+  { 2000,  2000,  2000,  2000 },   /* 越限，应被钳到 1800 */
+};
 #define TEST_POSE_NUM (sizeof(s_test_poses) / sizeof(s_test_poses[0]))
 static uint32_t s_pose_index = 0U;
 
-/* 1ms 节拍计时，用于驱动运动层 */
+/* 1ms 节拍（运动层）与 5ms 节拍（插补层，200Hz） */
 static uint32_t s_motion_tick = 0U;
+static uint32_t s_interp_tick = 0U;
+
+/* 插补质量统计：本次运动中相邻两拍的最大角度增量 */
+static int16_t  s_prev_pos[JOINT_NUM];
+static int16_t  s_max_step_deg10;
+static bool     s_tracking = false;
 
 /* 同时输出到 USART1 和 USB CDC，方便调试 */
 static void log_line(const char *text)
@@ -146,7 +158,9 @@ int main(void)
 
   /* 运动层初始化：四轴归到行程起点，并立即启动上电回零（T3 要求） */
   motion_init();
+  interp_init();
   s_motion_tick = HAL_GetTick();
+  s_interp_tick = HAL_GetTick() / 5U;
 
   /* 开机自检：打印工程名 / 系统时钟 / 复位原因（T0 要求） */
   selfcheck_run();
@@ -167,30 +181,79 @@ int main(void)
       motion_tick_1ms();
     }
 
+    /* 5ms 节拍：插补层，200Hz（任务书 T2 要求不低于 200Hz） */
+    if ((now_ms / 5U) != s_interp_tick) {
+      s_interp_tick = now_ms / 5U;
+      if (interp_is_busy()) {
+        interp_tick_5ms();
+
+        /* 统计相邻两拍的关节角增量，用于证明"没有阶跃" */
+        if (s_tracking) {
+          for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
+            int16_t pos = motion_get_actual_deg10(j);
+            int16_t d   = (int16_t)(pos - s_prev_pos[j]);
+            if (d < 0) { d = (int16_t)(-d); }
+            if (d > s_max_step_deg10) {
+              s_max_step_deg10 = d;
+            }
+            s_prev_pos[j] = pos;
+          }
+        }
+
+        /* 运动结束，输出质量报告 */
+        if (!interp_is_busy() && s_tracking) {
+          s_tracking = false;
+          char rep[128];
+          (void)snprintf(rep, sizeof(rep),
+                         "T2 done: %lums, max step=%d.%ddeg/tick, status=0x%02X\r\n",
+                         (unsigned long)interp_get_last_duration_ms(),
+                         s_max_step_deg10 / 10, s_max_step_deg10 % 10,
+                         motion_get_status());
+          log_line(rep);
+        }
+      }
+    }
+
     /* 按键消抖：每次循环都采样一次，内部按时间窗口去抖 */
     bsp_key_poll();
 
-    /* 按下事件：翻转 LED（T0），并让底座依次走到预设角（T3 越限验证） */
+    /* 按下事件：翻转 LED（T0），并让四轴一起走到下一个预设姿态（T2/T3） */
     if (bsp_key_pressed_event()) {
       s_led_blink_enabled = !s_led_blink_enabled;
       if (!s_led_blink_enabled) {
         bsp_led_on();   /* 停止闪烁时保持点亮，肉眼可直接看到状态变化 */
       }
 
-      int16_t want = s_test_poses[s_pose_index];
+      const int16_t *pose = s_test_poses[s_pose_index];
       s_pose_index = (s_pose_index + 1U) % TEST_POSE_NUM;
 
-      /* 目标角先进运动层：越界会被钳位，并返回 true */
-      bool clamped = motion_set_target_deg10(JOINT_BASE, want);
+      /* 先过软限位（越限会被钳位），再交给插补层 */
+      int16_t target[JOINT_NUM];
+      bool    any_clamped = false;
+      for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
+        if (motion_set_target_deg10(j, pose[j])) {
+          any_clamped = true;
+        }
+        target[j] = motion_get_target_deg10(j);
+      }
 
-      char line[128];
+      /* 记录起始位置，准备统计单拍增量 */
+      for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
+        s_prev_pos[j] = motion_get_actual_deg10(j);
+      }
+      s_max_step_deg10 = 0;
+      s_tracking = true;
+
+      /* S 曲线，期望 800ms 到位；实际时间受速度/加速度上限约束 */
+      (void)interp_start(target, 800U, INTERP_PROFILE_SCURVE);
+
+      char line[160];
       (void)snprintf(line, sizeof(line),
-                     "KEY: want=%d.%ddeg -> target=%d.%ddeg%s status=0x%02X\r\n",
-                     want / 10, want % 10,
-                     motion_get_target_deg10(JOINT_BASE) / 10,
-                     motion_get_target_deg10(JOINT_BASE) % 10,
-                     clamped ? " [CLAMPED]" : "",
-                     motion_get_status());
+                     "KEY: pose#%lu target(%d,%d,%d,%d)%s, plan=%lums\r\n",
+                     (unsigned long)((s_pose_index + TEST_POSE_NUM - 1U) % TEST_POSE_NUM),
+                     target[0], target[1], target[2], target[3],
+                     any_clamped ? " [CLAMPED]" : "",
+                     (unsigned long)interp_get_last_duration_ms());
       log_line(line);
     }
 

@@ -34,6 +34,10 @@ bool motion_set_target_deg10(uint8_t joint, int16_t deg10);
 int16_t motion_get_target_deg10(uint8_t joint);
 int16_t motion_get_actual_deg10(uint8_t joint);
 
+/* 直接设定当前位置并立即输出脉宽（供插补层 200Hz 驱动使用）。
+ * 会把当前值与目标值同时设为 deg10，并做软限位钳位。 */
+void motion_set_position_deg10(uint8_t joint, int16_t deg10);
+
 /* 当前状态位组合 */
 uint8_t motion_get_status(void);
 
