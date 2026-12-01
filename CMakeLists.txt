@@ -50,8 +50,11 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     bsp/src/bsp_key.c
     bsp/src/bsp_uart.c
     bsp/src/bsp_usb_cdc.c
+    bsp/src/bsp_pwm.c
     # 应用层
     application/src/selfcheck.c
+    application/src/servo_map.c
+    application/src/joint_cfg.c
 )
 
 # Add include paths

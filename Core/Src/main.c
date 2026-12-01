@@ -22,12 +22,18 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <stdio.h>
+#include <string.h>
+
 #include "app_config.h"
 #include "bsp_key.h"
 #include "bsp_led.h"
+#include "bsp_pwm.h"
 #include "bsp_uart.h"
 #include "bsp_usb_cdc.h"
+#include "joint_cfg.h"
 #include "selfcheck.h"
+#include "servo_map.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -77,6 +83,20 @@ static uint32_t s_led_last_tick     = 0U;
 #define APP_USB_REPORT_PERIOD_MS 2000U
 static uint32_t s_usb_report_last_tick = 0U;
 
+/* T1 演示：上电后让底座关节从 0° 匀速扫到 180°，验证"角度->脉宽"映射 */
+#define APP_SWEEP_STEP_DEG10  30      /* 每步 3.0° */
+#define APP_SWEEP_PERIOD_MS   30U     /* 每 30ms 走一步 -> 0~180° 约 1.8s */
+static bool     s_sweep_done  = false;
+static uint32_t s_sweep_tick  = 0U;
+static int16_t  s_sweep_deg10 = 0;
+
+/* 同时输出到 USART1 和 USB CDC，方便调试 */
+static void log_line(const char *text)
+{
+  bsp_uart_puts(text);
+  (void)bsp_usb_cdc_send((const uint8_t *)text, (uint16_t)strlen(text));
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -118,6 +138,15 @@ int main(void)
   bsp_led_init();
   bsp_key_init();
 
+  /* 舵机 PWM：启动四路并把脉宽置为中位，避免上电乱抖 */
+  bsp_pwm_init();
+
+  /* 按配置表把四个关节都摆到 90°（中位），作为初始姿态 */
+  for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
+    servo_map_result_t r = servo_map_deg10_to_us(&g_joint_cfg[j], 900);
+    bsp_pwm_set_us(j, r.us);
+  }
+
   /* 开机自检：打印工程名 / 系统时钟 / 复位原因（T0 要求） */
   selfcheck_run();
 
@@ -157,6 +186,28 @@ int main(void)
       int  n = selfcheck_format(buf, sizeof(buf));
       if ((n > 0) && bsp_usb_cdc_send((const uint8_t *)buf, (uint16_t)n)) {
         s_usb_report_last_tick = HAL_GetTick();
+      }
+    }
+
+    /* T1 演示：上电后底座关节 0° -> 180° 匀速扫一遍，验证映射正确
+     * 非阻塞写法：靠时间戳判断步进，不占用 CPU 空等 */
+    if (!s_sweep_done && ((HAL_GetTick() - s_sweep_tick) >= APP_SWEEP_PERIOD_MS)) {
+      s_sweep_tick = HAL_GetTick();
+      s_sweep_deg10 = (int16_t)(s_sweep_deg10 + APP_SWEEP_STEP_DEG10);
+
+      if (s_sweep_deg10 > 1800) {
+        s_sweep_done  = true;
+        s_sweep_deg10 = 900;
+      }
+
+      servo_map_result_t r = servo_map_deg10_to_us(&g_joint_cfg[JOINT_BASE], s_sweep_deg10);
+      bsp_pwm_set_us(JOINT_BASE, r.us);
+
+      if (s_sweep_done) {
+        char line[72];
+        (void)snprintf(line, sizeof(line), "T1 sweep done, base = %d.%d deg (%u us)\r\n",
+                       s_sweep_deg10 / 10, s_sweep_deg10 % 10, r.us);
+        log_line(line);
       }
     }
   }
