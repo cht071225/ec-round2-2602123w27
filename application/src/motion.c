@@ -13,6 +13,7 @@ static int16_t s_cur[JOINT_NUM];      /* 当前输出角，0.1° */
 static int16_t s_tgt[JOINT_NUM];      /* 目标角，0.1° */
 static bool    s_clamp[JOINT_NUM];    /* 越限钳位标志 */
 static bool    s_homing;              /* 回零中 */
+static bool    s_fault;               /* 故障态 */
 
 /* 把关节角换算成脉宽并输出。
  * 这里做了两道保险：joint_cfg 的方向换算 + servo_map 的再次钳位。 */
@@ -119,6 +120,9 @@ uint8_t motion_get_status(void)
 {
     uint8_t st = 0U;
 
+    if (s_fault) {
+        st |= MOTION_ST_FAULT;
+    }
     if (s_homing) {
         st |= MOTION_ST_HOMING;
     }
@@ -129,6 +133,29 @@ uint8_t motion_get_status(void)
         }
     }
     return st;
+}
+
+void motion_set_fault(bool on)
+{
+    s_fault = on;
+    if (on) {
+        /* 故障时立刻冻结，保持当前位置；不切断 PWM 是为了托住机械臂，
+         * 真正断电由电源开关或急停完成 */
+        motion_freeze();
+    }
+}
+
+bool motion_is_fault(void)
+{
+    return s_fault;
+}
+
+void motion_freeze(void)
+{
+    for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
+        s_tgt[j] = s_cur[j];
+    }
+    s_homing = false;
 }
 
 bool motion_take_clamp_flag(uint8_t joint)

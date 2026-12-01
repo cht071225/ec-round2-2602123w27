@@ -44,4 +44,11 @@ uint8_t motion_get_status(void);
 /* 该关节自上次清零以来是否发生过越限钳位 */
 bool motion_take_clamp_flag(uint8_t joint);
 
+/* 故障态管理：进入故障时冻结运动（保持当前位置，不再接受新目标） */
+void motion_set_fault(bool on);
+bool motion_is_fault(void);
+
+/* 立即冻结：把目标设为当前位置，停止一切运动 */
+void motion_freeze(void);
+
 #endif /* MOTION_H */

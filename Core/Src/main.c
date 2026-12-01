@@ -31,11 +31,13 @@
 #include "bsp_pwm.h"
 #include "bsp_uart.h"
 #include "bsp_usb_cdc.h"
+#include "attitude.h"
 #include "interp.h"
 #include "joint_cfg.h"
 #include "motion.h"
 #include "selfcheck.h"
 #include "servo_map.h"
+#include "telemetry.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -81,10 +83,6 @@ static void MX_TIM3_Init(void);
 static bool     s_led_blink_enabled = true;
 static uint32_t s_led_last_tick     = 0U;
 
-/* USB 自检信息重发周期：主机没打开串口时数据发不出去，定期重发保证能收到 */
-#define APP_USB_REPORT_PERIOD_MS 2000U
-static uint32_t s_usb_report_last_tick = 0U;
-
 /* T2 演示：每次按键让四轴一起走到下一个预设姿态（含越限姿态） */
 static const int16_t s_test_poses[][JOINT_NUM] = {
   {  900,   900,   900,   900 },   /* 全中位 */
@@ -100,16 +98,20 @@ static uint32_t s_pose_index = 0U;
 static uint32_t s_motion_tick = 0U;
 static uint32_t s_interp_tick = 0U;
 
+/* 20ms 节拍（姿态层，50Hz）与 500ms 打印节拍 */
+static uint32_t s_att_tick = 0U;
+static uint32_t s_att_log_tick = 0U;
+
 /* 插补质量统计：本次运动中相邻两拍的最大角度增量 */
 static int16_t  s_prev_pos[JOINT_NUM];
 static int16_t  s_max_step_deg10;
 static bool     s_tracking = false;
 
-/* 同时输出到 USART1 和 USB CDC，方便调试 */
+/* 调试输出只走 USART1（物理串口）。
+ * 任务书 T5a 明确要求 USB 上只走定长二进制协议帧，不得用 printf。 */
 static void log_line(const char *text)
 {
   bsp_uart_puts(text);
-  (void)bsp_usb_cdc_send((const uint8_t *)text, (uint16_t)strlen(text));
 }
 
 /* USER CODE END 0 */
@@ -156,11 +158,48 @@ int main(void)
   /* 舵机 PWM：启动四路并把脉宽置为中位，避免上电乱抖 */
   bsp_pwm_init();
 
+#ifdef APP_SERVO_DIR_TEST
+  /* ===== 纯舵机方向测试模式 =====
+   * 只输出 PWM，不进入插补/回零/限位/协议任何逻辑。
+   * 四路一起以 20°/s 在 0°<->180° 往复，用于目视检查舵机方向与行程。
+   * 退出：重新用不带 -DSERVO_DIR_TEST 的配置编译并烧录。 */
+  {
+    int16_t deg = 0;
+
+    /* 从 0° 缓慢转到 180°，到达后彻底停住（只保持脉宽，不再改变角度）。
+     * 反向测试时把起点改 1800、方向改减、终点改 0。 */
+    for (;;) {
+      for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
+        servo_map_result_t r = servo_map_deg10_to_us(&g_joint_cfg[j].map, deg);
+        bsp_pwm_set_us(j, r.us);
+      }
+
+      if (deg < 1800) {
+        deg = (int16_t)(deg + 4);      /* 每 20ms 走 0.4°，20°/s */
+        HAL_Delay(20);
+      } else {
+        HAL_Delay(1000);               /* 已到端点：保持不变，彻底停下 */
+      }
+    }
+  }
+#endif
+
   /* 运动层初始化：四轴归到行程起点，并立即启动上电回零（T3 要求） */
   motion_init();
   interp_init();
+  telemetry_init();
   s_motion_tick = HAL_GetTick();
   s_interp_tick = HAL_GetTick() / 5U;
+
+  /* 姿态传感器初始化：必须在机械臂静止时做零偏校准（T4 要求） */
+  if (attitude_init()) {
+    log_line("IMU: MPU6050 ready, calibration done\r\n");
+  } else {
+    log_line("IMU: MPU6050 init FAILED, enter safe state\r\n");
+    motion_set_fault(true);
+  }
+  s_att_tick     = HAL_GetTick() / 20U;
+  s_att_log_tick = HAL_GetTick();
 
   /* 开机自检：打印工程名 / 系统时钟 / 复位原因（T0 要求） */
   selfcheck_run();
@@ -212,6 +251,38 @@ int main(void)
           log_line(rep);
         }
       }
+    }
+
+    /* 20ms 节拍：姿态传感器 50Hz（T4）+ 状态帧上报 50Hz（T5a） */
+    if ((now_ms / 20U) != s_att_tick) {
+      s_att_tick = now_ms / 20U;
+      (void)attitude_update();
+      telemetry_tick_20ms();
+
+      /* I²C 故障：冻结运动并置故障位；恢复后自动解除 */
+      if (attitude_is_fault()) {
+        if (!motion_is_fault()) {
+          motion_set_fault(true);
+          log_line("IMU: fault detected, motion frozen\r\n");
+        }
+      } else if (motion_is_fault()) {
+        motion_set_fault(false);
+        log_line("IMU: recovered, motion resumed\r\n");
+      }
+    }
+
+    /* 每 500ms 打印「目标角 vs 实测倾角」（T4 要求同时显示） */
+    if ((now_ms - s_att_log_tick) >= 500U) {
+      s_att_log_tick = now_ms;
+      int16_t tgt = motion_get_target_deg10(JOINT_SHOULDER);
+      int16_t pit = attitude_get_pitch_deg10();
+      char    imu[128];
+      (void)snprintf(imu, sizeof(imu),
+                     "T4: tgt=%s%d.%ddeg pitch=%s%d.%ddeg status=0x%02X\r\n",
+                     (tgt < 0) ? "-" : "", (tgt < 0 ? -tgt : tgt) / 10, (tgt < 0 ? -tgt : tgt) % 10,
+                     (pit < 0) ? "-" : "", (pit < 0 ? -pit : pit) / 10, (pit < 0 ? -pit : pit) % 10,
+                     motion_get_status());
+      log_line(imu);
     }
 
     /* 按键消抖：每次循环都采样一次，内部按时间窗口去抖 */
@@ -266,15 +337,7 @@ int main(void)
       }
     }
 
-    /* USB 自检信息：主机打开串口前发不出去，每 2s 重发一次 */
-    if ((HAL_GetTick() - s_usb_report_last_tick) >= APP_USB_REPORT_PERIOD_MS) {
-      char buf[256];
-      int  n = selfcheck_format(buf, sizeof(buf));
-      if ((n > 0) && bsp_usb_cdc_send((const uint8_t *)buf, (uint16_t)n)) {
-        s_usb_report_last_tick = HAL_GetTick();
-      }
-    }
-
+    /* USB 上只发定长二进制协议帧（T5a），文字信息不进 USB */
   }
   /* USER CODE END 3 */
 }

@@ -57,12 +57,21 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     application/src/joint_cfg.c
     application/src/motion.c
     application/src/interp.c
+    application/src/attitude.c
+    application/src/telemetry.c
+    # 协议层
+    protocol/src/crc8.c
+    protocol/src/protocol.c
+    # 可复用组件
+    components/src/mpu6050.c
 )
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     bsp/inc
     application/inc
+    components/inc
+    protocol/inc
 )
 
 # Add project symbols (macros)
@@ -77,6 +86,21 @@ list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
 target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE
     -Wall
     -Wextra
+)
+
+# 编译开关：只做舵机方向测试（绕过插补/回零/协议，仅 PWM 往复）
+#   cmake --preset Release -DSERVO_DIR_TEST=ON
+option(SERVO_DIR_TEST "仅做舵机方向测试：四路 PWM 在 0~180° 匀速往复" OFF)
+if(SERVO_DIR_TEST)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE APP_SERVO_DIR_TEST=1)
+endif()
+
+# CubeMX 生成的 USB 中间件里有未使用参数（属于厂商代码，不改源码），
+# 仅对这两个文件单独关闭该警告，保持整体 0 warning。
+set_source_files_properties(
+    ${CMAKE_CURRENT_SOURCE_DIR}/USB_DEVICE/App/usbd_cdc_if.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/USB_DEVICE/Target/usbd_conf.c
+    PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter"
 )
 
 # Add linked libraries
