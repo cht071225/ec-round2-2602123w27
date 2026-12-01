@@ -83,12 +83,9 @@ static uint32_t s_led_last_tick     = 0U;
 #define APP_USB_REPORT_PERIOD_MS 2000U
 static uint32_t s_usb_report_last_tick = 0U;
 
-/* T1 演示：上电后让底座关节从 0° 匀速扫到 180°，验证"角度->脉宽"映射 */
-#define APP_SWEEP_STEP_DEG10  30      /* 每步 3.0° */
-#define APP_SWEEP_PERIOD_MS   30U     /* 每 30ms 走一步 -> 0~180° 约 1.8s */
-static bool     s_sweep_done  = false;
-static uint32_t s_sweep_tick  = 0U;
-static int16_t  s_sweep_deg10 = 0;
+/* T1 演示：每次按键让底座关节走一个 45° 台阶，方便随时观察舵机动作 */
+#define APP_TEST_STEP_DEG10  450      /* 每按一次走 45.0° */
+static int16_t s_base_deg10 = 900;    /* 底座当前指令角，0.1°，上电在中位 */
 
 /* 同时输出到 USART1 和 USB CDC，方便调试 */
 static void log_line(const char *text)
@@ -162,13 +159,28 @@ int main(void)
     /* 按键消抖：每次循环都采样一次，内部按时间窗口去抖 */
     bsp_key_poll();
 
-    /* 按下事件：切换 LED 的闪烁开关（翻转 LED 状态） */
+    /* 按下事件：翻转 LED（T0 要求），同时让底座关节走一个 45° 台阶（T1 演示） */
     if (bsp_key_pressed_event()) {
       s_led_blink_enabled = !s_led_blink_enabled;
       if (!s_led_blink_enabled) {
         bsp_led_on();   /* 停止闪烁时保持点亮，肉眼可直接看到状态变化 */
       }
-      bsp_uart_printf("KEY: blink %s\r\n", s_led_blink_enabled ? "ON" : "OFF");
+
+      /* 角度累加，超过 180° 回到 0°，循环测试 */
+      s_base_deg10 = (int16_t)(s_base_deg10 + APP_TEST_STEP_DEG10);
+      if (s_base_deg10 > 1800) {
+        s_base_deg10 = 0;
+      }
+
+      servo_map_result_t rm = servo_map_deg10_to_us(&g_joint_cfg[JOINT_BASE], s_base_deg10);
+      bsp_pwm_set_us(JOINT_BASE, rm.us);
+
+      char line[96];
+      (void)snprintf(line, sizeof(line),
+                     "KEY: blink=%s base=%d.%ddeg pulse=%uus\r\n",
+                     s_led_blink_enabled ? "ON" : "OFF",
+                     s_base_deg10 / 10, s_base_deg10 % 10, rm.us);
+      log_line(line);
     }
 
     /* 1Hz 心跳：每 500ms 翻转一次，一个完整周期 1s */
@@ -189,27 +201,6 @@ int main(void)
       }
     }
 
-    /* T1 演示：上电后底座关节 0° -> 180° 匀速扫一遍，验证映射正确
-     * 非阻塞写法：靠时间戳判断步进，不占用 CPU 空等 */
-    if (!s_sweep_done && ((HAL_GetTick() - s_sweep_tick) >= APP_SWEEP_PERIOD_MS)) {
-      s_sweep_tick = HAL_GetTick();
-      s_sweep_deg10 = (int16_t)(s_sweep_deg10 + APP_SWEEP_STEP_DEG10);
-
-      if (s_sweep_deg10 > 1800) {
-        s_sweep_done  = true;
-        s_sweep_deg10 = 900;
-      }
-
-      servo_map_result_t r = servo_map_deg10_to_us(&g_joint_cfg[JOINT_BASE], s_sweep_deg10);
-      bsp_pwm_set_us(JOINT_BASE, r.us);
-
-      if (s_sweep_done) {
-        char line[72];
-        (void)snprintf(line, sizeof(line), "T1 sweep done, base = %d.%d deg (%u us)\r\n",
-                       s_sweep_deg10 / 10, s_sweep_deg10 % 10, r.us);
-        log_line(line);
-      }
-    }
   }
   /* USER CODE END 3 */
 }
