@@ -164,19 +164,37 @@ int main(void)
    * 四路一起以 20°/s 在 0°<->180° 往复，用于目视检查舵机方向与行程。
    * 退出：重新用不带 -DSERVO_DIR_TEST 的配置编译并烧录。 */
   {
-    /* 齿轮机构有虚位，慢一点走更顺：每 20ms 走 0.1° = 5°/s */
+    /* 安全启动：复位后先只输出中位 90°（离机构静止位置最近，跳变最小），
+     * 收到按键才开始在设定范围内往复，避免上电瞬间猛冲。 */
     const int16_t step     = 1;
     const int16_t test_min = 850;    /* 85.0° */
     const int16_t test_max = 950;    /* 95.0° */
 
-    int16_t  deg    = test_min;
-    int8_t   dir    = 1;
-    bool     at_end = false;
-    uint32_t end_t  = 0U;
+    int16_t  deg     = 900;          /* 先停在中位 */
+    int8_t   dir     = 1;
+    bool     started = false;
+    bool     at_end  = true;         /* 未启动时视为停在端点 */
+    uint32_t end_t   = 0U;
 
-    /* 70° <-> 110° 慢速往复，端点停 1.5 秒；按键可立即反向。 */
     for (;;) {
       bsp_key_poll();
+
+      if (!started) {
+        /* 未启动：只保持中位脉宽，完全不动 */
+        for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
+          servo_map_result_t r = servo_map_deg10_to_us(&g_joint_cfg[j].map, deg);
+          bsp_pwm_set_us(j, r.us);
+        }
+        if (bsp_key_pressed_event()) {
+          started = true;
+          at_end  = false;
+          dir     = 1;               /* 按键后从 90° 开始向上扫 */
+          end_t   = HAL_GetTick();
+        }
+        HAL_Delay(20);
+        continue;
+      }
+
       if (bsp_key_pressed_event()) {
         at_end = false;
         dir    = (int8_t)(-dir);
@@ -191,7 +209,7 @@ int main(void)
         deg = (int16_t)(deg + (int16_t)(dir * step));
         if (deg >= test_max) { deg = test_max; at_end = true; end_t = HAL_GetTick(); }
         if (deg <= test_min) { deg = test_min; at_end = true; end_t = HAL_GetTick(); }
-      } else if ((HAL_GetTick() - end_t) >= 30000U) {   /* 端点停 30 秒，便于观察 */
+      } else if ((HAL_GetTick() - end_t) >= 30000U) {
         at_end = false;
         dir    = (int8_t)(-dir);
       }
