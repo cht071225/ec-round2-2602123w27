@@ -164,22 +164,39 @@ int main(void)
    * 四路一起以 20°/s 在 0°<->180° 往复，用于目视检查舵机方向与行程。
    * 退出：重新用不带 -DSERVO_DIR_TEST 的配置编译并烧录。 */
   {
-    int16_t deg = 0;
+    /* 已装上机构，先用保守范围试转，避免在硬限位处堵转发热。
+     * 确认动作正常后再把范围逐步扩大到实测行程。 */
+    const int16_t test_min = 150;    /* 15.0° */
+    const int16_t test_max = 1650;   /* 165.0° */
 
-    /* 从 0° 缓慢转到 180°，到达后彻底停住（只保持脉宽，不再改变角度）。
-     * 反向测试时把起点改 1800、方向改减、终点改 0。 */
+    int16_t  deg    = test_min;
+    int8_t   dir    = 1;
+    bool     at_end = false;
+    uint32_t end_t  = 0U;
+
+    /* 端点停 2 秒后自动反向，持续往复；按键可立即反向。 */
     for (;;) {
+      bsp_key_poll();
+      if (bsp_key_pressed_event()) {
+        at_end = false;
+        dir    = (int8_t)(-dir);
+      }
+
       for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
         servo_map_result_t r = servo_map_deg10_to_us(&g_joint_cfg[j].map, deg);
         bsp_pwm_set_us(j, r.us);
       }
 
-      if (deg < 1800) {
-        deg = (int16_t)(deg + 4);      /* 每 20ms 走 0.4°，20°/s */
-        HAL_Delay(20);
-      } else {
-        HAL_Delay(1000);               /* 已到端点：保持不变，彻底停下 */
+      if (!at_end) {
+        deg = (int16_t)(deg + (int16_t)(dir * 4));   /* 每 20ms 走 0.4°，20°/s */
+        if (deg >= test_max) { deg = test_max; at_end = true; end_t = HAL_GetTick(); }
+        if (deg <= test_min) { deg = test_min; at_end = true; end_t = HAL_GetTick(); }
+      } else if ((HAL_GetTick() - end_t) >= 2000U) {
+        at_end = false;
+        dir    = (int8_t)(-dir);
       }
+
+      HAL_Delay(20);
     }
   }
 #endif

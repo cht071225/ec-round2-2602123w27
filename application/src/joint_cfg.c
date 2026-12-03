@@ -10,11 +10,13 @@
  * 实测时如果某关节只能转到 170°，把该关节的 deg10_max 改成 1700 即可。 */
 const joint_cfg_t g_joint_cfg[JOINT_NUM] = {
     [JOINT_BASE] = {
+        /* 底座：2026-12-02 装机后实测，15°~165° 全程顺畅、两端无顶住，
+         * 故把软限位定在此范围（而不是理论上的 0~180°）。 */
         .map = {
-            .deg10_min = 0,
-            .deg10_max = 1800,
-            .us_min    = SERVO_PULSE_MIN_US,
-            .us_max    = SERVO_PULSE_MAX_US,
+            .deg10_min = 150,
+            .deg10_max = 1650,
+            .us_min    = 650,    /* 15.0° 对应脉宽 */
+            .us_max    = 2150,   /* 165.0° 对应脉宽 */
         },
         .deg10_home = 900,   /* 90°，行程中点 */
         .dir        = 1,
