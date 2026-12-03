@@ -24,8 +24,11 @@ bool attitude_update(void);
 /* 当前实测俯仰角，0.1°；未校准时返回 0 */
 int16_t attitude_get_pitch_deg10(void);
 
-/* 是否处于传感器故障状态 */
+/* 是否处于传感器故障状态（运行中失联） */
 bool attitude_is_fault(void);
+
+/* 上电时是否就没有检测到传感器（未接），此时不触发故障冻结 */
+bool attitude_is_absent(void);
 
 /* 校准是否已完成 */
 bool attitude_is_calibrated(void);

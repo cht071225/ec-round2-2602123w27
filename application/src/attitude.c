@@ -15,6 +15,7 @@ static float    s_gyro_bias[3];     /* 陀螺仪零偏（LSB） */
 
 static bool     s_calibrated;
 static bool     s_fault;
+static bool     s_absent;           /* 上电时就没检测到传感器（未接/损坏） */
 static uint16_t s_fail_count;       /* 连续失败次数 */
 static uint16_t s_ok_count;         /* 连续成功次数 */
 static uint16_t s_total_errors;     /* 累计错误数（调试用） */
@@ -39,6 +40,7 @@ bool attitude_init(void)
 
     s_calibrated   = false;
     s_fault        = false;
+    s_absent       = false;
     s_fail_count   = 0U;
     s_ok_count     = 0U;
     s_total_errors = 0U;
@@ -46,8 +48,9 @@ bool attitude_init(void)
     s_pitch_offset = 0.0f;
 
     if (!mpu6050_init(&hi2c1)) {
-        /* 模块不在线：直接进故障态，避免上层以为有数据 */
-        s_fault = true;
+        /* 上电就没有传感器：标记为"缺失"，不进入故障态。
+         * 运行中失联才按任务书要求 1 秒内进安全态。 */
+        s_absent = true;
         return false;
     }
 
@@ -82,6 +85,15 @@ bool attitude_init(void)
 bool attitude_update(void)
 {
     mpu6050_raw_t raw;
+
+    /* 上电时就没接传感器：持续尝试重新初始化，不再计入故障 */
+    if (s_absent) {
+        if (mpu6050_init(&hi2c1)) {
+            s_absent     = false;      /* 接上了：从下一拍开始正常读数 */
+            s_fail_count = 0U;
+        }
+        return false;
+    }
 
     if (!mpu6050_read_raw(&raw)) {
         s_fail_count++;
@@ -125,6 +137,11 @@ int16_t attitude_get_pitch_deg10(void)
 bool attitude_is_fault(void)
 {
     return s_fault;
+}
+
+bool attitude_is_absent(void)
+{
+    return s_absent;
 }
 
 bool attitude_is_calibrated(void)

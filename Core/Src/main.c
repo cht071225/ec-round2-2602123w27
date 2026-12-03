@@ -164,17 +164,17 @@ int main(void)
    * 四路一起以 20°/s 在 0°<->180° 往复，用于目视检查舵机方向与行程。
    * 退出：重新用不带 -DSERVO_DIR_TEST 的配置编译并烧录。 */
   {
-    /* 已装上机构，先用保守范围试转，避免在硬限位处堵转发热。
-     * 确认动作正常后再把范围逐步扩大到实测行程。 */
-    const int16_t test_min = 150;    /* 15.0° */
-    const int16_t test_max = 1650;   /* 165.0° */
+    /* 齿轮机构有虚位，慢一点走更顺：每 20ms 走 0.1° = 5°/s */
+    const int16_t step     = 1;
+    const int16_t test_min = 850;    /* 85.0° */
+    const int16_t test_max = 950;    /* 95.0° */
 
     int16_t  deg    = test_min;
     int8_t   dir    = 1;
     bool     at_end = false;
     uint32_t end_t  = 0U;
 
-    /* 端点停 2 秒后自动反向，持续往复；按键可立即反向。 */
+    /* 70° <-> 110° 慢速往复，端点停 1.5 秒；按键可立即反向。 */
     for (;;) {
       bsp_key_poll();
       if (bsp_key_pressed_event()) {
@@ -188,10 +188,10 @@ int main(void)
       }
 
       if (!at_end) {
-        deg = (int16_t)(deg + (int16_t)(dir * 4));   /* 每 20ms 走 0.4°，20°/s */
+        deg = (int16_t)(deg + (int16_t)(dir * step));
         if (deg >= test_max) { deg = test_max; at_end = true; end_t = HAL_GetTick(); }
         if (deg <= test_min) { deg = test_min; at_end = true; end_t = HAL_GetTick(); }
-      } else if ((HAL_GetTick() - end_t) >= 2000U) {
+      } else if ((HAL_GetTick() - end_t) >= 30000U) {   /* 端点停 30 秒，便于观察 */
         at_end = false;
         dir    = (int8_t)(-dir);
       }
@@ -212,8 +212,8 @@ int main(void)
   if (attitude_init()) {
     log_line("IMU: MPU6050 ready, calibration done\r\n");
   } else {
-    log_line("IMU: MPU6050 init FAILED, enter safe state\r\n");
-    motion_set_fault(true);
+    /* 上电没接传感器：只提示，不冻结运动（运行中失联才进安全态） */
+    log_line("IMU: MPU6050 not found, attitude disabled\r\n");
   }
   s_att_tick     = HAL_GetTick() / 20U;
   s_att_log_tick = HAL_GetTick();
