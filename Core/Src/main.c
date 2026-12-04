@@ -209,6 +209,41 @@ int main(void)
   }
 #endif
 
+#ifdef APP_ELBOW_POS_TEST
+  /* ===== 肘关节定点选择（找零位用）=====
+   * 上电在 90°，每按一次按键跳到下一个角度，用于挑选合适的机构零位。
+   * 顺序：90 -> 105 -> 120 -> 135 -> 150 -> 60 -> 75 -> 90 ...
+   * 其余三个关节保持各自零位不动。 */
+  {
+    const int16_t pos[7] = { 900, 1050, 1200, 1350, 1500, 600, 750 };
+    const uint8_t ELBOW = 2U;          /* 肘关节索引 */
+
+    uint8_t idx = 0U;
+    int16_t cur = pos[0];
+    int16_t tgt = pos[0];
+
+    for (;;) {
+      bsp_key_poll();
+      if (bsp_key_pressed_event()) {
+        idx = (uint8_t)((idx + 1U) % 7U);
+        tgt = pos[idx];
+      }
+
+      /* 以 40°/s 平滑靠近目标（每 20ms 0.8°），避免瞬间跳变 */
+      if (cur < tgt) { cur = (int16_t)(cur + 8); if (cur > tgt) cur = tgt; }
+      else if (cur > tgt) { cur = (int16_t)(cur - 8); if (cur < tgt) cur = tgt; }
+
+      for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
+        const int16_t d = (j == ELBOW) ? cur : g_joint_cfg[j].deg10_home;
+        servo_map_result_t r = servo_map_deg10_to_us(&g_joint_cfg[j].map, d);
+        bsp_pwm_set_us(j, r.us);
+      }
+
+      HAL_Delay(20);
+    }
+  }
+#endif
+
 #ifdef APP_SERVO_DIR_TEST
   /* ===== 单关节测试模式（装机后使用）=====
    * 上电四轴先输出各自零位（中位），不动；
@@ -216,25 +251,37 @@ int main(void)
    * 只有被选中的关节在零位上下 ±3° 慢速摆动，其余保持零位不动。
    * 这样可以逐个确认每个关节的方向、间隙、是否顶住，避免四轴同时动互相牵连。 */
   {
-    const int16_t step = 1;      /* 每 20ms 走 0.1° = 5°/s */
-    const int16_t half = 30;     /* ±3.0° 摆动幅度 */
+    const int16_t step = 8;      /* 每 20ms 走 0.8° = 40°/s
+                                  * 必须大于 SG90 的死区（约 0.9°/5µs），否则舵机不响应，
+                                  * 会累积到死区后突然"跳"一下，看起来一顿一顿 */
+    /* 各关节的摆动幅度（0.1°）：底座齿轮传动可用范围大些，其余先保守 */
+    const int16_t amp[JOINT_NUM] = { 100, 50, 50, 50 };
 
-    uint8_t  sel     = 0U;       /* 当前选中的关节索引 */
-    int16_t  center  = 900;      /* 选中关节的零位 */
-    int16_t  deg     = 900;      /* 选中关节的当前角度 */
+    uint8_t  sel     = 0U;       /* 当前选中的关节 */
+    int16_t  center  = 900;
+    int16_t  deg     = 900;
     int8_t   dir     = 1;
-    bool     started = false;
+    bool     started = false;    /* 按键后才开始摆动 */
     bool     at_end  = false;
     uint32_t end_t   = 0U;
+
+    /* 每个关节"最后输出的角度"：切走时冻结在原位，绝不强制回零，避免跳变 */
+    int16_t  hold[JOINT_NUM];
+    for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
+      hold[j] = g_joint_cfg[j].deg10_home;
+    }
 
     for (;;) {
       bsp_key_poll();
 
-      /* 只有选中的关节跟随 deg，其余一律保持在各自零位 */
+      /* 选中的关节跟随 deg，其余保持各自上次的角度（不回零） */
       for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
-        const int16_t d = (started && (j == sel)) ? deg : g_joint_cfg[j].deg10_home;
+        const int16_t d = (started && (j == sel)) ? deg : hold[j];
         servo_map_result_t r = servo_map_deg10_to_us(&g_joint_cfg[j].map, d);
         bsp_pwm_set_us(j, r.us);
+      }
+      if (started) {
+        hold[sel] = deg;      /* 记住选中关节的当前位置 */
       }
 
       /* 按键：启动 / 切换到下一个关节 */
@@ -246,18 +293,19 @@ int main(void)
           sel = (uint8_t)((sel + 1U) % JOINT_NUM);
         }
         center  = g_joint_cfg[sel].deg10_home;
-        deg     = center;
+        deg     = hold[sel];   /* 从该关节当前位置继续，不跳回零位 */
         dir     = 1;
         at_end  = false;
       }
 
-      /* 摆动逻辑：零位 ±half，且不越过该关节的软限位 */
+      /* 摆动逻辑：零位 ±amp[sel]，且 servo_map 会再按该关节软限位钳一次 */
       if (started) {
+        const int16_t a = amp[sel];
         if (!at_end) {
           deg = (int16_t)(deg + (int16_t)(dir * step));
-          if (deg >= (int16_t)(center + half)) { deg = (int16_t)(center + half); at_end = true; end_t = HAL_GetTick(); }
-          if (deg <= (int16_t)(center - half)) { deg = (int16_t)(center - half); at_end = true; end_t = HAL_GetTick(); }
-        } else if ((HAL_GetTick() - end_t) >= 3000U) {
+          if (deg >= (int16_t)(center + a)) { deg = (int16_t)(center + a); at_end = true; end_t = HAL_GetTick(); }
+          if (deg <= (int16_t)(center - a)) { deg = (int16_t)(center - a); at_end = true; end_t = HAL_GetTick(); }
+        } else if ((HAL_GetTick() - end_t) >= 2000U) {
           at_end = false;
           dir    = (int8_t)(-dir);
         }

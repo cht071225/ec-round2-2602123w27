@@ -10,44 +10,47 @@
  * 实测时如果某关节只能转到 170°，把该关节的 deg10_max 改成 1700 即可。 */
 const joint_cfg_t g_joint_cfg[JOINT_NUM] = {
     [JOINT_BASE] = {
-        /* 底座：齿轮/连杆减速传动。2026-12-03 实测确认：
-         * 舵机轴 85~95°（±5°）即可驱动机构全行程，动作平顺、两端不吃力。
-         * 软限位取此范围，比机构真实极限留有余量。 */
+        /* 底座：齿轮/连杆减速传动。实测 ±20° 卡顿、±10° 顺畅，
+         * 故软限位取 ±10°（80~100°），对应 950~1150µs。 */
         .map = {
-            .deg10_min = 850,    /* 85.0° */
-            .deg10_max = 950,    /* 95.0° */
-            .us_min    = 1000,   /* 85.0° 对应脉宽 */
-            .us_max    = 1100,   /* 95.0° 对应脉宽 */
+            .deg10_min = 800,    /* 80.0° */
+            .deg10_max = 1000,   /* 100.0° */
+            .us_min    = 950,    /* 80.0° 对应脉宽 */
+            .us_max    = 1150,   /* 100.0° 对应脉宽 */
         },
         .deg10_home = 900,   /* 90°，行程中点 */
         .dir        = 1,
     },
     [JOINT_SHOULDER] = {
+        /* 肩：SG90 带整条手臂，扭矩不足（托住才顺），软限位收到 ±5° 保守值，
+         * 避免姿态指令把机构顶死。后续换 MG996R 后再放开。 */
         .map = {
-            .deg10_min = 0,
-            .deg10_max = 1800,
-            .us_min    = SERVO_PULSE_MIN_US,
-            .us_max    = SERVO_PULSE_MAX_US,
+            .deg10_min = 850,
+            .deg10_max = 950,
+            .us_min    = 1000,
+            .us_max    = 1100,
         },
         .deg10_home = 900,
         .dir        = 1,
     },
     [JOINT_ELBOW] = {
+        /* 肘：零位需重装摆臂对齐后重新标定，先按 ±5° 保守值运行 */
         .map = {
-            .deg10_min = 0,
-            .deg10_max = 1800,
-            .us_min    = SERVO_PULSE_MIN_US,
-            .us_max    = SERVO_PULSE_MAX_US,
+            .deg10_min = 850,
+            .deg10_max = 950,
+            .us_min    = 1000,
+            .us_max    = 1100,
         },
         .deg10_home = 900,
         .dir        = 1,
     },
     [JOINT_GRIPPER] = {
+        /* 夹爪：空载顺畅，先给 ±20°，实测后再调整 */
         .map = {
-            .deg10_min = 0,
-            .deg10_max = 1800,
-            .us_min    = SERVO_PULSE_MIN_US,
-            .us_max    = SERVO_PULSE_MAX_US,
+            .deg10_min = 700,
+            .deg10_max = 1100,
+            .us_min    = 900,
+            .us_max    = 1300,
         },
         .deg10_home = 900,
         .dir        = 1,

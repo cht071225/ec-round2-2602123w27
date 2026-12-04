@@ -117,3 +117,10 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
 
     # Add user defined libraries
 )
+
+# 编译开关：肘关节定点选择（找零位用，其余关节保持零位）
+#   cmake --preset Release -DAPP_ELBOW_POS_TEST=ON
+option(APP_ELBOW_POS_TEST "肘关节定点选择：按键在 90/105/120/135/150/60/75 之间切换" OFF)
+if(APP_ELBOW_POS_TEST)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE APP_ELBOW_POS_TEST=1)
+endif()
