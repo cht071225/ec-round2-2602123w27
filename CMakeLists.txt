@@ -95,6 +95,13 @@ if(SERVO_DIR_TEST)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE APP_SERVO_DIR_TEST=1)
 endif()
 
+# 编译开关：PWM 全量程验证（安全版，关闭输出，舵机不动）
+#   cmake --preset Release -DAPP_PWM_RANGE_TEST=ON
+option(APP_PWM_RANGE_TEST "验证 PWM 能输出 500~2500us（不使能输出，舵机不动）" OFF)
+if(APP_PWM_RANGE_TEST)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE APP_PWM_RANGE_TEST=1)
+endif()
+
 # CubeMX 生成的 USB 中间件里有未使用参数（属于厂商代码，不改源码），
 # 仅对这两个文件单独关闭该警告，保持整体 0 warning。
 set_source_files_properties(

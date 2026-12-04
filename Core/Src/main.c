@@ -158,60 +158,109 @@ int main(void)
   /* 舵机 PWM：启动四路并把脉宽置为中位，避免上电乱抖 */
   bsp_pwm_init();
 
-#ifdef APP_SERVO_DIR_TEST
-  /* ===== 纯舵机方向测试模式 =====
-   * 只输出 PWM，不进入插补/回零/限位/协议任何逻辑。
-   * 四路一起以 20°/s 在 0°<->180° 往复，用于目视检查舵机方向与行程。
-   * 退出：重新用不带 -DSERVO_DIR_TEST 的配置编译并烧录。 */
+#ifdef APP_PWM_RANGE_TEST
+  /* ===== PWM 全量程验证（安全版，舵机不动）=====
+   * 目的：证明驱动器层能输出 500~2500µs（任务书 T1 判据）。
+   *
+   * 安全措施：**不使能 PWM 输出**（HAL_TIM_PWM_Stop），舵机收不到脉冲就没有力矩，
+   *          全程不会动。只把 CCR 依次写成 500 / 1000 / 1500 / 2000 / 2500，
+   *          用调试器或串口读回，证明全量程都能写入。
+   *
+   * 用法：cmake --preset Release -DAPP_PWM_RANGE_TEST=ON */
   {
-    /* 安全启动：复位后先只输出中位 90°（离机构静止位置最近，跳变最小），
-     * 收到按键才开始在设定范围内往复，避免上电瞬间猛冲。 */
-    const int16_t step     = 1;
-    const int16_t test_min = 850;    /* 85.0° */
-    const int16_t test_max = 950;    /* 95.0° */
+    extern TIM_HandleTypeDef htim3;
+    const uint32_t chs[4] = { TIM_CHANNEL_1, TIM_CHANNEL_2, TIM_CHANNEL_3, TIM_CHANNEL_4 };
+    const uint16_t sweep[5] = { 500U, 1000U, 1500U, 2000U, 2500U };
 
-    int16_t  deg     = 900;          /* 先停在中位 */
+    /* ① 先关掉四路输出：舵机失去脉冲，不会动 */
+    for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
+      (void)HAL_TIM_PWM_Stop(&htim3, chs[j]);
+    }
+    HAL_Delay(200);
+
+    char line[96];
+    (void)snprintf(line, sizeof(line), "PWM RANGE TEST: outputs DISABLED, servo will not move\r\n");
+    bsp_uart_puts(line);
+
+    /* ② 只写 CCR，不使能输出，逐步验证全量程 */
+    for (uint8_t k = 0U; k < 5U; ++k) {
+      for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
+        __HAL_TIM_SET_COMPARE(&htim3, chs[j], sweep[k]);
+      }
+      (void)snprintf(line, sizeof(line), "set CCR = %u us (readback 0x%04lX)\r\n",
+                     (unsigned)sweep[k], (unsigned long)__HAL_TIM_GET_COMPARE(&htim3, chs[0]));
+      bsp_uart_puts(line);
+      HAL_Delay(500);
+    }
+
+    /* ③ 交替保持两个极端值，便于用调试器读回验证（输出仍关闭，舵机不动） */
+    bsp_uart_puts("PWM RANGE TEST: done, outputs disabled, CCR alternates 2500/500\r\n");
+
+    for (;;) {
+      for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
+        __HAL_TIM_SET_COMPARE(&htim3, chs[j], 2500U);   /* 上限 */
+      }
+      HAL_Delay(3000);
+      for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
+        __HAL_TIM_SET_COMPARE(&htim3, chs[j], 500U);    /* 下限 */
+      }
+      HAL_Delay(3000);
+    }
+  }
+#endif
+
+#ifdef APP_SERVO_DIR_TEST
+  /* ===== 单关节测试模式（装机后使用）=====
+   * 上电四轴先输出各自零位（中位），不动；
+   * 每按一次按键，切换到下一个关节（0→1→2→3→0），
+   * 只有被选中的关节在零位上下 ±3° 慢速摆动，其余保持零位不动。
+   * 这样可以逐个确认每个关节的方向、间隙、是否顶住，避免四轴同时动互相牵连。 */
+  {
+    const int16_t step = 1;      /* 每 20ms 走 0.1° = 5°/s */
+    const int16_t half = 30;     /* ±3.0° 摆动幅度 */
+
+    uint8_t  sel     = 0U;       /* 当前选中的关节索引 */
+    int16_t  center  = 900;      /* 选中关节的零位 */
+    int16_t  deg     = 900;      /* 选中关节的当前角度 */
     int8_t   dir     = 1;
     bool     started = false;
-    bool     at_end  = true;         /* 未启动时视为停在端点 */
+    bool     at_end  = false;
     uint32_t end_t   = 0U;
 
     for (;;) {
       bsp_key_poll();
 
-      if (!started) {
-        /* 未启动：只保持中位脉宽，完全不动 */
-        for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
-          servo_map_result_t r = servo_map_deg10_to_us(&g_joint_cfg[j].map, deg);
-          bsp_pwm_set_us(j, r.us);
-        }
-        if (bsp_key_pressed_event()) {
-          started = true;
-          at_end  = false;
-          dir     = 1;               /* 按键后从 90° 开始向上扫 */
-          end_t   = HAL_GetTick();
-        }
-        HAL_Delay(20);
-        continue;
-      }
-
-      if (bsp_key_pressed_event()) {
-        at_end = false;
-        dir    = (int8_t)(-dir);
-      }
-
+      /* 只有选中的关节跟随 deg，其余一律保持在各自零位 */
       for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
-        servo_map_result_t r = servo_map_deg10_to_us(&g_joint_cfg[j].map, deg);
+        const int16_t d = (started && (j == sel)) ? deg : g_joint_cfg[j].deg10_home;
+        servo_map_result_t r = servo_map_deg10_to_us(&g_joint_cfg[j].map, d);
         bsp_pwm_set_us(j, r.us);
       }
 
-      if (!at_end) {
-        deg = (int16_t)(deg + (int16_t)(dir * step));
-        if (deg >= test_max) { deg = test_max; at_end = true; end_t = HAL_GetTick(); }
-        if (deg <= test_min) { deg = test_min; at_end = true; end_t = HAL_GetTick(); }
-      } else if ((HAL_GetTick() - end_t) >= 30000U) {
-        at_end = false;
-        dir    = (int8_t)(-dir);
+      /* 按键：启动 / 切换到下一个关节 */
+      if (bsp_key_pressed_event()) {
+        if (!started) {
+          started = true;
+          sel     = 0U;
+        } else {
+          sel = (uint8_t)((sel + 1U) % JOINT_NUM);
+        }
+        center  = g_joint_cfg[sel].deg10_home;
+        deg     = center;
+        dir     = 1;
+        at_end  = false;
+      }
+
+      /* 摆动逻辑：零位 ±half，且不越过该关节的软限位 */
+      if (started) {
+        if (!at_end) {
+          deg = (int16_t)(deg + (int16_t)(dir * step));
+          if (deg >= (int16_t)(center + half)) { deg = (int16_t)(center + half); at_end = true; end_t = HAL_GetTick(); }
+          if (deg <= (int16_t)(center - half)) { deg = (int16_t)(center - half); at_end = true; end_t = HAL_GetTick(); }
+        } else if ((HAL_GetTick() - end_t) >= 3000U) {
+          at_end = false;
+          dir    = (int8_t)(-dir);
+        }
       }
 
       HAL_Delay(20);

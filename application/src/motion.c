@@ -28,14 +28,15 @@ static void apply_joint(uint8_t joint, int16_t deg10)
 void motion_init(void)
 {
     for (uint8_t j = 0U; j < JOINT_NUM; ++j) {
-        /* 上电时不知道机械臂停在哪，先按行程起点处理，
-         * 再由回零流程平滑地走到零位 —— 这样是"匀速靠近"而不是直接跳。 */
-        s_cur[j]   = g_joint_cfg[j].map.deg10_min;
+        /* 上电时机构位置未知，直接输出零位脉宽：
+         * 这样只有"一次"跳变（到零位），不会出现"先跳到最小角、再爬回零位"的两次动作。
+         * 台架调试时务必先把机械臂摆到接近零位再上电。 */
+        s_cur[j]   = g_joint_cfg[j].deg10_home;
         s_tgt[j]   = s_cur[j];
         s_clamp[j] = false;
         apply_joint(j, s_cur[j]);
     }
-    motion_start_homing();
+    s_homing = false;   /* 已经在零位，不需要再走回零流程 */
 }
 
 void motion_start_homing(void)
